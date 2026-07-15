@@ -278,6 +278,9 @@ fn transform_element_with_spread<'a>(
                         transform_element(child_elem, &child_tag, context, options)
                     };
 
+                    if child_result.needs_ssr_helper() {
+                        context.register_helper("ssr");
+                    }
                     children.push(child_result.to_ssr_expression(ast, context.hydratable));
                 }
                 _ => {}

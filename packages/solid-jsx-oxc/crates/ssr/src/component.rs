@@ -121,10 +121,12 @@ fn get_children_ssr<'a, 'b>(
             JSXChild::Text(text) => {
                 let content = common::expression::trim_whitespace(&text.value);
                 if !content.is_empty() {
-                    let escaped = common::expression::escape_html(&content, false);
+                    // Raw text, not compile-time escape_html'd: the runtime
+                    // escapes component children on insertion, so pre-escaping
+                    // here would double-escape (& -> &amp;amp;).
                     children.push(ast.expression_string_literal(
                         SPAN,
-                        ast.allocator.alloc_str(&escaped),
+                        ast.allocator.alloc_str(&content),
                         None,
                     ));
                 }
@@ -137,6 +139,9 @@ fn get_children_ssr<'a, 'b>(
             JSXChild::Element(_) | JSXChild::Fragment(_) => {
                 // Transform the child JSX element/fragment
                 if let Some(result) = transform_child(child) {
+                    if result.needs_ssr_helper() {
+                        context.register_helper("ssr");
+                    }
                     children.push(result.to_ssr_expression(ast, false));
                 }
             }
@@ -192,9 +197,10 @@ pub fn transform_component<'a, 'b>(
         args,
         false,
     );
-    result.push_dynamic(
-        call, false, false, // Components return escaped content
-    );
+    // Marked as a component: emitted bare when it is the whole result
+    // (expression root / component child slot), escape()-wrapped only when
+    // interpolated inside an element's ssr`` template.
+    result.push_component(call);
 
     result
 }

@@ -52,6 +52,16 @@ pub struct TemplateValue<'a> {
 
     /// Whether this needs hydration markers (for dynamic children)
     pub needs_hydration_marker: bool,
+
+    /// Whether this value is a component call (`createComponent(...)`).
+    /// When a component is the entire result (expression root, or a
+    /// component-children/prop slot) it must be emitted bare — wrapping it in
+    /// ssr`${escape(...)}` stringifies the component's return value, which
+    /// breaks control-flow components (Switch/Match) and escapes markup.
+    /// Inside an element template it still gets escape()-wrapped, matching
+    /// upstream babel-plugin-jsx-dom-expressions (escape passes non-strings
+    /// through at runtime).
+    pub is_component: bool,
 }
 
 impl<'a> Default for SSRResult<'a> {
@@ -89,6 +99,11 @@ impl<'a> SSRResult<'a> {
         self.push_dynamic_with_marker(expr, is_attr, skip_escape, !is_attr)
     }
 
+    /// Append a component call (`createComponent(...)`) as a dynamic value
+    pub fn push_component(&mut self, expr: Expression<'a>) {
+        self.push_value(expr, false, false, true, true);
+    }
+
     /// Append a dynamic value with explicit hydration marker control
     pub fn push_dynamic_with_marker(
         &mut self,
@@ -96,6 +111,17 @@ impl<'a> SSRResult<'a> {
         is_attr: bool,
         skip_escape: bool,
         needs_marker: bool,
+    ) {
+        self.push_value(expr, is_attr, skip_escape, needs_marker, false);
+    }
+
+    fn push_value(
+        &mut self,
+        expr: Expression<'a>,
+        is_attr: bool,
+        skip_escape: bool,
+        needs_marker: bool,
+        is_component: bool,
     ) {
         // Ensure we have a template part before this value
         if self.template_parts.len() == self.template_values.len() {
@@ -106,6 +132,7 @@ impl<'a> SSRResult<'a> {
             is_attr,
             skip_escape,
             needs_hydration_marker: needs_marker,
+            is_component,
         });
         // Add empty part for after this value
         self.template_parts.push(String::new());
@@ -170,13 +197,66 @@ impl<'a> SSRResult<'a> {
         }
     }
 
+    /// True when the result is a single dynamic value with no surrounding
+    /// static markup — i.e. a bare expression slot (a lone component or a lone
+    /// `{expr}`), which must not be wrapped in an ssr`` template.
+    fn is_single_bare_value(&self) -> bool {
+        self.template_values.len() == 1 && self.template_parts.iter().all(|p| p.is_empty())
+    }
+
+    /// Whether the expression built by `to_ssr_expression` references the
+    /// `ssr` helper (callers use this to register the import).
+    pub fn needs_ssr_helper(&self) -> bool {
+        !self.is_single_bare_value()
+    }
+
     pub fn to_ssr_expression(&self, ast: AstBuilder<'a>, hydratable: bool) -> Expression<'a> {
         let gen_span = SPAN;
 
         if self.template_values.is_empty() {
+            // Fully static markup still must be an ssr template object, not a
+            // raw string: Solid's runtime escapes plain strings as text when
+            // they flow through component children/props (e.g. a static
+            // <span> passed to a component), so emit `ssr("<span>...</span>")`
+            // — mirroring upstream's `_$ssr(_tmpl$)`.
             let content = self.template_parts.join("");
             let allocated_str = ast.allocator.alloc_str(&content);
-            return ast.expression_string_literal(gen_span, allocated_str, None);
+            let tmpl = ast.expression_string_literal(gen_span, allocated_str, None);
+            let callee = ast.expression_identifier(gen_span, "ssr");
+            let mut args = ast.vec();
+            args.push(Argument::from(tmpl));
+            return ast.expression_call(
+                gen_span,
+                callee,
+                None::<oxc_ast::ast::TSTypeParameterInstantiation<'a>>,
+                args,
+                false,
+            );
+        }
+
+        if self.is_single_bare_value() {
+            // A lone value with no static markup: emit it bare (components)
+            // or escape()-wrapped (text expressions) — never inside an ssr``
+            // template, which would stringify component results (breaking
+            // Switch/Match branch resolution) and double-resolve templates.
+            let val = &self.template_values[0];
+            let expr = val.expr.clone_in(ast.allocator);
+            if val.is_component || val.skip_escape {
+                return expr;
+            }
+            let callee = ast.expression_identifier(gen_span, "escape");
+            let mut args = ast.vec();
+            args.push(Argument::from(expr));
+            if val.is_attr {
+                args.push(Argument::from(ast.expression_boolean_literal(gen_span, true)));
+            }
+            return ast.expression_call(
+                gen_span,
+                callee,
+                None::<oxc_ast::ast::TSTypeParameterInstantiation<'a>>,
+                args,
+                false,
+            );
         }
 
         // Build quasis (static template parts)

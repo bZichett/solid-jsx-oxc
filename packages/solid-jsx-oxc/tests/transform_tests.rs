@@ -795,6 +795,57 @@ fn test_ssr_for() {
     assert!(code.contains("get each()"));
 }
 
+#[test]
+fn test_ssr_root_component_is_bare_create_component() {
+    // A component at an expression root must NOT be wrapped in
+    // ssr`${escape(...)}` — that stringifies its return value.
+    let code = transform_ssr(r#"const el = <Button label="x" />;"#);
+    assert!(code.contains("const el = createComponent(Button"));
+    assert!(!code.contains("escape(createComponent"));
+    assert!(!code.contains("ssr`"));
+}
+
+#[test]
+fn test_ssr_component_child_of_component_stays_bare() {
+    // Control-flow components (Switch/Match) rely on receiving the child
+    // component's raw return value; ssr``/escape wrapping breaks branch
+    // resolution and escapes the markup.
+    let code = transform_ssr(
+        r#"const el = <Switch fallback={<span>fb</span>}><Match when={true}><span>hit</span></Match></Switch>;"#,
+    );
+    assert!(code.contains("createComponent(Match"));
+    assert!(!code.contains("escape(createComponent"));
+    // Static element children/props become ssr(...) template objects, never
+    // raw strings (raw strings get escaped as text by the runtime).
+    assert!(code.contains(r#"ssr("<span>fb</span>")"#));
+    assert!(code.contains(r#"ssr("<span>hit</span>")"#));
+}
+
+#[test]
+fn test_ssr_static_element_child_of_component_is_template_object() {
+    let code = transform_ssr(r#"const el = <Card><span>inner</span></Card>;"#);
+    assert!(code.contains(r#"ssr("<span>inner</span>")"#));
+    assert!(!code.contains(r#"children: "<span>"#));
+}
+
+#[test]
+fn test_ssr_component_text_children_stay_raw() {
+    // Runtime escapes component children on insertion; compile-time
+    // escape_html here would double-escape.
+    let code = transform_ssr(r#"const el = <Link>a & b</Link>;"#);
+    assert!(code.contains(r#"children: "a & b""#));
+    assert!(!code.contains("&amp;"));
+}
+
+#[test]
+fn test_ssr_component_inside_element_is_escaped_in_template() {
+    // Inside an element's ssr`` template the component interpolation keeps
+    // its escape() wrapper (escape passes non-strings through at runtime).
+    let code = transform_ssr(r#"const el = <div><Button /></div>;"#);
+    assert!(code.contains("ssr`"));
+    assert!(code.contains("escape(createComponent(Button"));
+}
+
 // ============================================================================
 // Edge Cases
 // ============================================================================

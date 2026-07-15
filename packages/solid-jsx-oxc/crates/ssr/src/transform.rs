@@ -279,7 +279,7 @@ impl<'a> SSRTransform<'a> {
         let ast = ctx.ast;
         let hydratable = self.context.hydratable && self.options.hydratable;
 
-        if !result.template_values.is_empty() {
+        if result.needs_ssr_helper() {
             self.context.register_helper("ssr");
         }
 
