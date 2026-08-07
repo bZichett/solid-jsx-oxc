@@ -330,13 +330,13 @@ export default function solidOxc(options: SolidOxcOptions = {}): Plugin {
       try {
         const result = solidJsxOxc.transformJsx(code, {
           filename: fileId,
-          moduleName: opts.module_name,
+          module_name: opts.module_name,
           generate,
           hydratable: opts.hydratable,
-          delegateEvents: opts.delegate_events,
-          wrapConditionals: opts.wrap_conditionals,
-          contextToCustomElements: opts.context_to_custom_elements,
-          sourceMap: true,
+          delegate_events: opts.delegate_events,
+          wrap_conditionals: opts.wrap_conditionals,
+          context_to_custom_elements: opts.context_to_custom_elements,
+          source_map: true,
         });
 
         // Add HMR support in dev mode
@@ -366,8 +366,7 @@ if (import.meta.hot) {
         ? ['solid']
         : undefined;
       return {
-        esbuild: {
-          // Let our plugin handle JSX, not esbuild
+        oxc: {
           jsx: 'preserve',
           jsxImportSource: 'solid-js',
         },
