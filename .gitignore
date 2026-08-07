@@ -15,3 +15,12 @@ target/
 # pnpm (project uses npm/lerna workspaces)
 pnpm-lock.yaml
 svelte-oxc/
+
+# Packed tarballs. These are the distribution mechanism for downstream
+# consumers (laddice-v2 points pnpm file: overrides at them), but they are
+# build output — rebuild with `pnpm pack`. Matches the existing *.tgz rule in
+# packages/solid-jsx-oxc/.gitignore.
+*.tgz
+
+# Agent config, machine-local
+.claude/
