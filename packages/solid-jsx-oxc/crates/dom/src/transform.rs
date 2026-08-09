@@ -454,9 +454,16 @@ impl<'a> Traverse<'a, ()> for SolidTransform<'a> {
             let template_lit = ast.template_literal(tmpl_span, quasis, ast.vec());
             let template_expr = Expression::TemplateLiteral(ast.alloc(template_lit));
 
-            let mut args = ast.vec_with_capacity(if tmpl.is_svg { 2 } else { 1 });
+            // Runtime signature: template(html, isImportNode, isSVG, isMathML).
+            // isSVG is the THIRD argument, so isImportNode must be passed
+            // explicitly as false — putting the flag second silently turns on
+            // importNode and leaves the template un-namespaced.
+            let mut args = ast.vec_with_capacity(if tmpl.wrap_svg { 3 } else { 1 });
             args.push(Argument::from(template_expr));
-            if tmpl.is_svg {
+            if tmpl.wrap_svg {
+                args.push(Argument::from(
+                    ast.expression_boolean_literal(tmpl_span, false),
+                ));
                 args.push(Argument::from(
                     ast.expression_boolean_literal(tmpl_span, true),
                 ));

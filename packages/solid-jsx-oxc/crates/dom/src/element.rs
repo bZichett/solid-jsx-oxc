@@ -171,6 +171,10 @@ pub fn transform_element<'a, 'b>(
 ) -> TransformResult<'a> {
     let ast = context.ast();
     let is_svg = is_svg_element(tag_name);
+    // `<svg>` itself needs no wrapper — the HTML parser namespaces it and its
+    // descendants. Only an SVG child that roots its own template does, since
+    // the string being parsed then has no `<svg>` ancestor to inherit from.
+    let wrap_svg = info.top_level && is_svg && tag_name != "svg";
     let is_void = VOID_ELEMENTS.contains(tag_name);
     let is_custom_element = tag_name.contains('-');
 
@@ -178,6 +182,7 @@ pub fn transform_element<'a, 'b>(
         span: element.span,
         tag_name: Some(tag_name.to_string()),
         is_svg,
+        wrap_svg,
         has_custom_element: is_custom_element,
         ..Default::default()
     };

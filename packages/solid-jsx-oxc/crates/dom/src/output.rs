@@ -138,7 +138,7 @@ pub fn build_dom_output_expr<'a>(
     if !result.template.is_empty() && !result.skip_template {
         // Push template and get variable name
         // The template string is generated code; don't attribute it to the source with spans.
-        let tmpl_idx = context.push_template(result.template.clone(), result.is_svg, gen_span);
+        let tmpl_idx = context.push_template(result.template.clone(), result.wrap_svg, gen_span);
         let tmpl_var = format!("_tmpl${}", tmpl_idx + 1);
 
         // Use the generated element ID when available (matches expression wiring).

@@ -36,8 +36,16 @@ pub struct TransformResult<'a> {
     /// Post-expressions (run after main effects)
     pub post_exprs: Vec<Expression<'a>>,
 
-    /// Whether this is SVG
+    /// Whether this element lives in the SVG namespace. Drives runtime helpers
+    /// (spread, setAttribute), which need it for `<svg>` and its children alike.
     pub is_svg: bool,
+
+    /// Whether this element roots a template that must be wrapped in `<svg>`
+    /// and flagged isSVG. True only for an SVG element that is NOT `<svg>`
+    /// itself and sits at the top of its own template — i.e. reached through a
+    /// dynamic boundary, so the HTML parser has no `<svg>` ancestor to take the
+    /// namespace from. Deliberately distinct from `is_svg`.
+    pub wrap_svg: bool,
 
     /// Whether this contains custom elements
     pub has_custom_element: bool,
@@ -99,7 +107,9 @@ pub struct BlockContext<'a> {
 
 pub struct TemplateInfo {
     pub content: String,
-    pub is_svg: bool,
+    /// Content is `<svg>`-wrapped and the call must pass isSVG. See
+    /// `TransformResult::wrap_svg`.
+    pub wrap_svg: bool,
     pub span: Span,
 }
 
@@ -132,14 +142,22 @@ impl<'a> BlockContext<'a> {
         self.delegates.borrow_mut().insert(event.to_string());
     }
 
-    /// Push a template and return its index
-    pub fn push_template(&self, content: String, is_svg: bool, span: Span) -> usize {
+    /// Push a template and return its index.
+    ///
+    /// When `wrap_svg` is set the content is wrapped in `<svg>` here, because
+    /// the runtime's isSVG branch parses the string and then unwraps exactly
+    /// one level (`content.firstChild.firstChild`) to reach the real root.
+    pub fn push_template(&self, content: String, wrap_svg: bool, span: Span) -> usize {
         self.register_helper("template");
         let mut templates = self.templates.borrow_mut();
         let index = templates.len();
         templates.push(TemplateInfo {
-            content,
-            is_svg,
+            content: if wrap_svg {
+                format!("<svg>{content}</svg>")
+            } else {
+                content
+            },
+            wrap_svg,
             span,
         });
         index

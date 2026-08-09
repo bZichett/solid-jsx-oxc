@@ -907,6 +907,50 @@ fn test_svg_element() {
     assert!(code.contains("circle"));
 }
 
+/// An SVG child reached through a dynamic boundary becomes the root of its own
+/// template. The runtime signature is `template(html, isImportNode, isSVG,
+/// isMathML)` and the isSVG branch unwraps one `<svg>` level, so such a
+/// template must be wrapped and must pass the flag as the THIRD argument.
+/// Emitting it second sets isImportNode instead, leaving the element to be
+/// parsed as HTML — it lands in the XHTML namespace as HTMLUnknownElement and
+/// paints nothing.
+#[test]
+fn test_svg_child_template_root_is_namespaced() {
+    let code = transform_dom(r#"<svg>{items.map(i => <line x1="0" y1="0" x2="10" y2="10" />)}</svg>"#);
+
+    let line_tmpl = code
+        .lines()
+        .find(|l| l.contains("<line"))
+        .expect("expected a template holding the <line> element");
+
+    assert!(
+        line_tmpl.contains("<svg>"),
+        "SVG-child template must be wrapped in <svg> for the parser to namespace it:\n{code}"
+    );
+    assert!(
+        line_tmpl.contains("false, true"),
+        "isSVG is template()'s THIRD argument; got:\n{line_tmpl}"
+    );
+}
+
+/// A template rooted at `<svg>` itself needs neither treatment: the HTML parser
+/// already namespaces `<svg>` and its descendants, and setting isSVG would make
+/// the runtime unwrap to the wrong node.
+#[test]
+fn test_svg_root_template_is_not_flagged() {
+    let code = transform_dom(r#"<div>{cond && <svg><circle cx="1" cy="1" r="1" /></svg>}</div>"#);
+
+    let svg_tmpl = code
+        .lines()
+        .find(|l| l.contains("<svg"))
+        .expect("expected a template holding the <svg> element");
+
+    assert!(
+        !svg_tmpl.contains("false, true"),
+        "a template rooted at <svg> must not set isSVG:\n{svg_tmpl}"
+    );
+}
+
 #[test]
 fn test_custom_element() {
     let code = transform_dom(r#"<my-element attr="value">content</my-element>"#);
