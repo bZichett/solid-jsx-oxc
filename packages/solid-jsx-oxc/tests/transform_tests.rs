@@ -129,6 +129,61 @@ fn test_dom_style_namespace_binding() {
 }
 
 #[test]
+fn test_dom_dynamic_attribute_guards_on_previous_value() {
+    // A dynamic attribute must only be written when its value actually CHANGED.
+    // Re-writing an identical value is not a no-op on several DOM targets:
+    // `<video>`/`<audio>` src restarts media resource selection (currentTime to
+    // 0, paused), `<iframe>` src reloads the frame, `<img>` src re-enters the
+    // image loading algorithm. Regression: without the guard, every ProseMirror
+    // update() re-set an unchanged `src` and playback restarted about a second
+    // in — the element survived, its playback did not.
+    let code = transform_dom(r#"<video src={s()} />"#);
+    assert!(
+        code.contains("_p$ =>") || code.contains("(_p$) =>"),
+        "dynamic attr effect must take the previous value as a param:\n{code}"
+    );
+    assert!(
+        code.contains("const _v$ = s()"),
+        "the source expression must be read ONCE into _v$, not evaluated twice:\n{code}"
+    );
+    assert!(
+        code.contains("_v$ !== _p$"),
+        "the write must be guarded on _v$ !== _p$:\n{code}"
+    );
+    assert!(
+        code.contains("return _v$"),
+        "the effect must return _v$ so prev tracks the latest value:\n{code}"
+    );
+    // The write itself still goes through the dom-expressions helper, and now
+    // targets the hoisted _v$ rather than re-invoking the accessor.
+    assert!(
+        code.contains(r#"setAttribute(_el$1, "src", _v$)"#)
+            || code.contains(r#"setAttribute(_el$, "src", _v$)"#),
+        "the guarded write must pass _v$ to setAttribute:\n{code}"
+    );
+    assert!(
+        !code.contains(r#"setAttribute(_el$1, "src", s())"#),
+        "the accessor must not be re-invoked inside the write:\n{code}"
+    );
+}
+
+#[test]
+fn test_dom_property_assignment_guards_on_previous_value() {
+    // Same guard for the property path (PROPERTIES / className), not just the
+    // setAttribute path — an unguarded property write is the same wasted write,
+    // and for some properties the same observable reset.
+    let code = transform_dom(r#"<video controls={c()} />"#);
+    assert!(
+        code.contains("const _v$ = c()"),
+        "property binding must hoist its value:\n{code}"
+    );
+    assert!(
+        code.contains("_v$ !== _p$"),
+        "property write must be guarded:\n{code}"
+    );
+}
+
+#[test]
 fn test_dom_class_list_object_threads_prev() {
     // The classList object form must thread the previous value (_p$) into the
     // diffing helper so it can REMOVE keys that flip false, not just add the

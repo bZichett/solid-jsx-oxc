@@ -5,6 +5,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast::{AstBuilder, NONE};
 use oxc_span::{Span, SPAN};
+use oxc_syntax::operator::BinaryOperator;
 
 use crate::ir::{BlockContext, TransformResult};
 
@@ -65,25 +66,6 @@ fn const_decl_stmt<'a>(
     ))
 }
 
-fn arrow_zero_params_body<'a>(
-    ast: AstBuilder<'a>,
-    span: Span,
-    expr: Expression<'a>,
-) -> Expression<'a> {
-    let params = ast.alloc_formal_parameters(
-        span,
-        FormalParameterKind::ArrowFormalParameters,
-        ast.vec(),
-        NONE,
-    );
-    let mut statements = ast.vec_with_capacity(1);
-    statements.push(Statement::ExpressionStatement(
-        ast.alloc_expression_statement(span, expr),
-    ));
-    let body = ast.alloc_function_body(span, ast.vec(), statements);
-    ast.expression_arrow_function(span, true, false, NONE, params, NONE, body)
-}
-
 /// `(_p$) => expr` — used for the diffing helpers (`classList`/`style`) so the
 /// effect threads its previous return value back in as `prev`, letting them
 /// remove keys that flipped false (not just add the truthy ones).
@@ -106,6 +88,72 @@ fn arrow_one_param_body<'a>(
     ));
     let body = ast.alloc_function_body(span, ast.vec(), statements);
     ast.expression_arrow_function(span, true, false, NONE, params, NONE, body)
+}
+
+/// `(_p$) => { const _v$ = value; if (_v$ !== _p$) <write>; return _v$; }`
+///
+/// The previous-value guard. Without it a dynamic binding re-writes its target
+/// on EVERY effect run, even when the value is identical — and for several DOM
+/// targets an identical write is not a no-op:
+///
+///   - `<video>`/`<audio>` `src` restarts the media resource-selection
+///     algorithm (currentTime to 0, paused), even when re-set to the same URL.
+///   - `<iframe>` `src` reloads the frame, discarding its document state.
+///   - `<img>` `src` re-enters the image loading algorithm.
+///
+/// Babel's `dom-expressions` — the reference implementation this crate
+/// reimplements — has always guarded these, as `_v$ !== _p$._v$ &&
+/// setAttribute(el, name, _p$._v$ = _v$)`. This crate guarded only the two
+/// diffing helpers (`classList`/`style`), because there the missing `prev` also
+/// broke removal and so announced itself; every other attribute failed silently
+/// and was assumed correct.
+///
+/// One deliberate difference from the reference: dom-expressions merges all of
+/// an element's dynamic bindings into ONE effect threading a shared `_p$`
+/// object, whereas this emits one guarded effect per binding threading the raw
+/// previous value. That is a performance difference (more reactive nodes), not
+/// a correctness one, and it keeps the change local to this function.
+fn arrow_guarded_prev<'a>(
+    ast: AstBuilder<'a>,
+    span: Span,
+    prev: &str,
+    value_var: &str,
+    value: Expression<'a>,
+    write: Expression<'a>,
+) -> Expression<'a> {
+    let binding = ast.binding_pattern_binding_identifier(span, ast.allocator.alloc_str(prev));
+    let params = ast.alloc_formal_parameters(
+        span,
+        FormalParameterKind::ArrowFormalParameters,
+        ast.vec1(ast.plain_formal_parameter(span, binding)),
+        NONE,
+    );
+
+    let mut statements = ast.vec_with_capacity(3);
+    // const _v$ = <value>;  — computed once, so the accessor is read a single
+    // time per run and the comparison and the write see the same value.
+    statements.push(const_decl_stmt(ast, span, value_var, value));
+    // if (_v$ !== _p$) <write>;
+    let test = ast.expression_binary(
+        span,
+        ident_expr(ast, span, value_var),
+        BinaryOperator::StrictInequality,
+        ident_expr(ast, span, prev),
+    );
+    let consequent =
+        Statement::ExpressionStatement(ast.alloc_expression_statement(span, write));
+    statements.push(Statement::IfStatement(ast.alloc_if_statement(
+        span, test, consequent, None,
+    )));
+    // return _v$;  — unconditionally, so `prev` tracks the latest value even on
+    // a run that skipped the write.
+    statements.push(Statement::ReturnStatement(ast.alloc_return_statement(
+        span,
+        Some(ident_expr(ast, span, value_var)),
+    )));
+
+    let body = ast.alloc_function_body(span, ast.vec(), statements);
+    ast.expression_arrow_function(span, false, false, NONE, params, NONE, body)
 }
 
 pub fn build_dom_output_expr<'a>(
@@ -178,14 +226,22 @@ pub fn build_dom_output_expr<'a>(
             ));
         }
 
-        // Dynamic bindings. The diffing helpers (classList/style) need the
-        // previous value threaded back so they can remove keys that flip false:
-        //   _$effect((_p$) => _$classList(_el$, {...}, _p$))
-        // Overwriting helpers (setAttribute/className) don't, so they stay
-        // `_$effect(() => setter)`.
+        // Dynamic bindings. Two shapes, both threading the effect's previous
+        // return value back in as `_p$`:
+        //
+        //   classList/style — the value IS the prev the helper diffs against, so
+        //     it is passed straight through and the helper returns the next one:
+        //       _$effect((_p$) => _$classList(_el$, {...}, _p$))
+        //     Without it these can add keys that flip true but never remove ones
+        //     that flip false.
+        //
+        //   everything else — the write is guarded on the value having actually
+        //     changed (see arrow_guarded_prev for why an identical write is not
+        //     a no-op on media and iframe `src`):
+        //       _$effect((_p$) => { const _v$ = x(); if (_v$ !== _p$) …; return _v$; })
         for binding in &result.dynamics {
             context.register_helper("effect");
-            let needs_prev = binding.key == "classList" || binding.key == "style";
+            let is_diffing_helper = binding.key == "classList" || binding.key == "style";
             if binding.key == "style" {
                 context.register_helper("style");
             } else if binding.key == "classList" {
@@ -194,13 +250,33 @@ pub fn build_dom_output_expr<'a>(
                 context.register_helper("setAttribute");
             }
 
-            let prev_name = if needs_prev { Some("_p$") } else { None };
-            let setter = crate::template::generate_set_attr_expr(ast, gen_span, binding, prev_name);
             let effect = ident_expr(ast, gen_span, "effect");
-            let arrow = if needs_prev {
+            let arrow = if is_diffing_helper {
+                let setter =
+                    crate::template::generate_set_attr_expr(ast, gen_span, binding, Some("_p$"));
                 arrow_one_param_body(ast, gen_span, "_p$", setter)
             } else {
-                arrow_zero_params_body(ast, gen_span, setter)
+                // The write must target the hoisted `_v$`, not re-evaluate the
+                // source expression — reading an accessor twice per run would
+                // both cost double and let the comparison and the write disagree.
+                let hoisted = crate::ir::DynamicBinding {
+                    elem: binding.elem.clone(),
+                    key: binding.key.clone(),
+                    value: ident_expr(ast, gen_span, "_v$"),
+                    is_svg: binding.is_svg,
+                    is_ce: binding.is_ce,
+                    tag_name: binding.tag_name.clone(),
+                };
+                let write =
+                    crate::template::generate_set_attr_expr(ast, gen_span, &hoisted, None);
+                arrow_guarded_prev(
+                    ast,
+                    gen_span,
+                    "_p$",
+                    "_v$",
+                    binding.value.clone_in(ast.allocator),
+                    write,
+                )
             };
             let effect_call = call_expr(ast, gen_span, effect, [arrow]);
             statements.push(Statement::ExpressionStatement(
