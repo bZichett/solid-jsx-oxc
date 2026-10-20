@@ -2,6 +2,7 @@ pub mod check;
 pub mod constants;
 pub mod expression;
 pub mod options;
+pub mod xhtml;
 
 pub use check::{
     find_prop, find_prop_value, get_attr_name, get_attr_value, get_tag_name, is_built_in,
@@ -9,7 +10,7 @@ pub use check::{
 };
 pub use constants::*;
 pub use expression::{
-    escape_html, expr_to_string, get_children_callback, stmt_to_string, to_event_name,
-    trim_whitespace,
+    decode_jsx_entities, escape_html, expr_to_string, get_children_callback, stmt_to_string,
+    to_event_name, trim_whitespace,
 };
 pub use options::*;

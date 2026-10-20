@@ -144,10 +144,10 @@ fn get_children_expr_transformed<'a, 'b>(
             JSXChild::Text(text) => {
                 let content = common::expression::trim_whitespace(&text.value);
                 if !content.is_empty() {
-                    let escaped = common::expression::escape_html(&content, false);
+                    let decoded = common::expression::decode_jsx_entities(&content);
                     children.push(ast.expression_string_literal(
                         SPAN,
-                        ast.allocator.alloc_str(&escaped),
+                        ast.allocator.alloc_str(&decoded),
                         None,
                     ));
                 }
@@ -413,7 +413,9 @@ fn build_props<'a, 'b>(
                             key,
                             ast.expression_string_literal(
                                 span,
-                                ast.allocator.alloc_str(&lit.value),
+                                ast.allocator.alloc_str(&common::expression::decode_jsx_entities(
+                                    &lit.value,
+                                )),
                                 None,
                             ),
                             false,

@@ -194,7 +194,7 @@ impl<'a> SolidTransform<'a> {
 
         Some(TransformResult {
             span: text.span,
-            template: common::expression::escape_html(&content, false),
+            template: common::expression::decode_jsx_entities(&content),
             text: true,
             ..Default::default()
         })

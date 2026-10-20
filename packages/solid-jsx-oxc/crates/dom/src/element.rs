@@ -15,7 +15,7 @@ use oxc_traverse::TraverseCtx;
 
 use common::{
     constants::{ALIASES, DELEGATED_EVENTS, VOID_ELEMENTS},
-    expression::{escape_html, to_event_name},
+    expression::{decode_jsx_entities, escape_html, to_event_name},
     get_attr_name, is_component, is_dynamic, is_namespaced_attr, is_svg_element, TransformOptions,
 };
 
@@ -437,7 +437,7 @@ fn transform_attribute<'a>(
         Some(JSXAttributeValue::StringLiteral(lit)) => {
             // Static string attribute - inline in template
             let attr_key = ALIASES.get(key.as_str()).copied().unwrap_or(key.as_str());
-            let escaped = escape_html(&lit.value, true);
+            let escaped = escape_html(&decode_jsx_entities(&lit.value), true);
             result
                 .template
                 .push_str(&format!(" {}=\"{}\"", attr_key, escaped));
@@ -767,7 +767,7 @@ fn transform_attr<'a>(
         }
     } else if let Some(JSXAttributeValue::StringLiteral(lit)) = &attr.value {
         // Static value - inline in template
-        let escaped = escape_html(&lit.value, true);
+        let escaped = escape_html(&decode_jsx_entities(&lit.value), true);
         result
             .template
             .push_str(&format!(" {}=\"{}\"", attr_name, escaped));
@@ -883,7 +883,7 @@ fn transform_style<'a>(
             // Static style string - inline in template
             result
                 .template
-                .push_str(&format!(" style=\"{}\"", escape_html(&lit.value, true)));
+                .push_str(&format!(" style=\"{}\"", escape_html(&decode_jsx_entities(&lit.value), true)));
         }
         Some(JSXAttributeValue::ExpressionContainer(container)) => {
             if let Some(expr) = container.expression.as_expression() {
@@ -1078,7 +1078,7 @@ fn transform_inner_content<'a>(
             };
             let value = ast.expression_string_literal(
                 SPAN,
-                ast.allocator.alloc_str(&escape_html(&lit.value, false)),
+                ast.allocator.alloc_str(&lit.value),
                 None,
             );
             result.exprs.push(ast.expression_assignment(
@@ -1180,9 +1180,10 @@ fn transform_children<'a, 'b>(
                 oxc_ast::ast::JSXChild::Text(text) => {
                     let content = common::expression::trim_whitespace(&text.value);
                     if !content.is_empty() {
-                        let escaped = escape_html(&content, false);
-                        result.template.push_str(&escaped);
-                        result.template_with_closing_tags.push_str(&escaped);
+                        // Raw, like Babel: the browser decodes entities when it
+                        // parses the template, so `&` must not be escaped.
+                        result.template.push_str(&content);
+                        result.template_with_closing_tags.push_str(&content);
                         if !*last_was_text {
                             *node_index += 1;
                             *last_was_text = true;

@@ -118,7 +118,7 @@ impl<'a> SSRTransform<'a> {
 
         let mut result = SSRResult::new();
         result.span = text.span;
-        result.push_static(&common::expression::escape_html(&content, false));
+        result.push_static(&content);
         Some(result)
     }
 

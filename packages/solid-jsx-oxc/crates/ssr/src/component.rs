@@ -121,12 +121,13 @@ fn get_children_ssr<'a, 'b>(
             JSXChild::Text(text) => {
                 let content = common::expression::trim_whitespace(&text.value);
                 if !content.is_empty() {
-                    // Raw text, not compile-time escape_html'd: the runtime
+                    // Decoded, not compile-time escape_html'd: the runtime
                     // escapes component children on insertion, so pre-escaping
                     // here would double-escape (& -> &amp;amp;).
+                    let decoded = common::expression::decode_jsx_entities(&content);
                     children.push(ast.expression_string_literal(
                         SPAN,
-                        ast.allocator.alloc_str(&content),
+                        ast.allocator.alloc_str(&decoded),
                         None,
                     ));
                 }
@@ -249,7 +250,9 @@ fn build_props<'a, 'b>(
                             key,
                             ast.expression_string_literal(
                                 span,
-                                ast.allocator.alloc_str(&lit.value),
+                                ast.allocator.alloc_str(&common::expression::decode_jsx_entities(
+                                    &lit.value,
+                                )),
                                 None,
                             ),
                             false,

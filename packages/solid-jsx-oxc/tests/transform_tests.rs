@@ -1193,3 +1193,117 @@ fn test_dom_two_siblings_with_events() {
         code
     );
 }
+
+// ============================================================================
+// JSX entities (Babel parity: native text raw, JS strings and attributes decoded)
+// ============================================================================
+
+#[test]
+fn test_dom_native_text_keeps_entities_for_the_browser() {
+    let code = transform_dom(r#"<p>a &mdash; &#9888; &amp; b</p>"#);
+    assert!(
+        code.contains("<p>a &mdash; &#9888; &amp; b</p>"),
+        "Entities must reach the template raw, got: {}",
+        code
+    );
+    assert!(
+        !code.contains("&amp;mdash;") && !code.contains("&amp;amp;"),
+        "`&` in JSX text must not be escaped again, got: {}",
+        code
+    );
+}
+
+#[test]
+fn test_dom_native_text_beside_expression_keeps_entities() {
+    let code = transform_dom(r#"<p>a &mdash; {x()} b &amp;</p>"#);
+    assert!(
+        code.contains("<p>a &mdash; <!> b &amp;</p>"),
+        "Got: {}",
+        code
+    );
+}
+
+#[test]
+fn test_dom_string_expression_in_text_is_still_escaped() {
+    let code = transform_dom(r#"<p>{x()}</p>"#);
+    assert!(!code.contains("&amp;"), "Got: {}", code);
+}
+
+#[test]
+fn test_dom_component_children_are_decoded() {
+    let code = transform_dom(r#"<Comp>a &mdash; &amp; &lt; b</Comp>"#);
+    assert!(code.contains(r#"children: "a — & < b""#), "Got: {}", code);
+}
+
+#[test]
+fn test_dom_component_string_prop_is_decoded() {
+    let code = transform_dom(r#"<Comp title="a &mdash; &amp; b" />"#);
+    assert!(code.contains(r#"title: "a — & b""#), "Got: {}", code);
+}
+
+#[test]
+fn test_dom_fragment_text_is_decoded() {
+    let code = transform_dom(r#"<>a &mdash; b &amp;</>"#);
+    assert!(code.contains(r#""a — b &""#), "Got: {}", code);
+}
+
+#[test]
+fn test_dom_static_attribute_is_decoded_then_escaped() {
+    let code = transform_dom(r#"<p title="a &mdash; &amp; &quot; b">x</p>"#);
+    assert!(
+        code.contains(r#"title="a — &amp; &quot; b""#),
+        "Got: {}",
+        code
+    );
+}
+
+#[test]
+fn test_dom_static_inner_html_is_assigned_unescaped() {
+    let code = transform_dom(r#"<div innerHTML="a &mdash; <b>" />"#);
+    assert!(code.contains(r#"innerHTML = "a &mdash; <b>""#), "Got: {}", code);
+}
+
+#[test]
+fn test_entity_decoding_forms() {
+    // numeric, hex, named, and an unknown name left as written
+    let code = transform_dom(r#"<Comp>&#9733; &#x2605; &copy; &unknown; &</Comp>"#);
+    assert!(
+        code.contains(r#"children: "★ ★ © &unknown; &""#),
+        "Got: {}",
+        code
+    );
+}
+
+#[test]
+fn test_ssr_native_text_keeps_entities_for_the_browser() {
+    let code = transform_ssr(r#"<p>a &mdash; &amp; b</p>"#);
+    assert!(code.contains("<p>a &mdash; &amp; b</p>"), "Got: {}", code);
+    assert!(!code.contains("&amp;mdash;"), "Got: {}", code);
+}
+
+#[test]
+fn test_ssr_component_children_and_props_are_decoded() {
+    let code = transform_ssr(r#"<Comp title="a &mdash; b">x &mdash; y</Comp>"#);
+    assert!(code.contains(r#"children: "x — y""#), "Got: {}", code);
+    assert!(code.contains(r#"title: "a — b""#), "Got: {}", code);
+}
+
+#[test]
+fn test_ssr_attribute_is_decoded_then_escaped() {
+    let code = transform_ssr(r#"<p title="a &mdash; &amp; b">x</p>"#);
+    assert!(code.contains(r#"title=\"a — &amp; b\""#), "Got: {}", code);
+}
+
+#[test]
+fn test_ssr_fragment_text_does_not_double_escape() {
+    let code = transform_ssr(r#"<>a &mdash; b</>"#);
+    assert!(code.contains("a &mdash; b"), "Got: {}", code);
+    assert!(!code.contains("&amp;mdash;"), "Got: {}", code);
+}
+
+#[test]
+fn test_ssr_style_text_is_decoded() {
+    // <style> is a raw-text element: the browser decodes nothing inside it
+    let code = transform_ssr(r#"<style>a &gt; b {}</style>"#);
+    assert!(code.contains("a > b"), "Got: {}", code);
+}

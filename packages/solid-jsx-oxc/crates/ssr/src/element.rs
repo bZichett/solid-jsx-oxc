@@ -11,7 +11,7 @@ use oxc_span::SPAN;
 
 use common::{
     constants::{ALIASES, CHILD_PROPERTIES, PROPERTIES, VOID_ELEMENTS},
-    expression::escape_html,
+    expression::{decode_jsx_entities, escape_html},
     get_attr_name, is_svg_element, TransformOptions,
 };
 
@@ -134,7 +134,7 @@ fn transform_element_with_spread<'a>(
                         ));
                         let value = ast.expression_string_literal(
                             span,
-                            ast.allocator.alloc_str(&escape_html(&lit.value, true)),
+                            ast.allocator.alloc_str(&escape_html(&decode_jsx_entities(&lit.value), true)),
                             None,
                         );
                         props.push(ast.object_property_kind_object_property(
@@ -202,7 +202,7 @@ fn transform_element_with_spread<'a>(
                     if !content.is_empty() {
                         children.push(ast.expression_string_literal(
                             span,
-                            ast.allocator.alloc_str(&escape_html(&content, false)),
+                            ast.allocator.alloc_str(&decode_jsx_entities(&content)),
                             None,
                         ));
                     }
@@ -382,7 +382,7 @@ fn transform_attribute<'a>(
     match &attr.value {
         // Static string value
         Some(JSXAttributeValue::StringLiteral(lit)) => {
-            let escaped = escape_html(&lit.value, true);
+            let escaped = escape_html(&decode_jsx_entities(&lit.value), true);
             result.push_static(&format!(" {}=\"{}\"", attr_name, escaped));
         }
 
@@ -530,10 +530,13 @@ fn process_jsx_children<'a>(
             oxc_ast::ast::JSXChild::Text(text) => {
                 let content = common::expression::trim_whitespace(&text.value);
                 if !content.is_empty() {
+                    // Template text stays raw: the browser decodes entities and
+                    // `&` must not be escaped. <script>/<style> are raw-text
+                    // elements where the browser decodes nothing, so decode here.
                     if skip_escape {
-                        result.push_static(&content);
+                        result.push_static(&decode_jsx_entities(&content));
                     } else {
-                        result.push_static(&escape_html(&content, false));
+                        result.push_static(&content);
                     }
                 }
             }

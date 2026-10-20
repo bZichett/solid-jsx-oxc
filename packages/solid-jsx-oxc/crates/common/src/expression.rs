@@ -4,6 +4,8 @@ use oxc_ast::ast::{Expression, JSXChild, JSXElement, Statement};
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_span::Span;
 
+use crate::xhtml::lookup_xhtml_entity;
+
 /// Convert an Expression AST node to its source code string
 pub fn expr_to_string(expr: &Expression<'_>) -> String {
     let mut codegen = Codegen::new().with_options(CodegenOptions::default());
@@ -66,6 +68,129 @@ pub fn escape_html(text: &str, quote_escape: bool) -> String {
         }
     }
     result
+}
+
+/// Decode JSX HTML entities (`&copy;`, `&#1234;`, `&#xAB;`) in a string.
+///
+/// OXC leaves the source bytes of `JSXText` and JSX string-attribute values
+/// verbatim, where Babel's parser decodes them. Babel's solid transform then
+/// treats the two shapes differently, and so must we:
+/// * Text inside a native element's template keeps the raw entity form: the
+///   browser decodes it when it parses the template. Do not decode, and do not
+///   escape `&`.
+/// * Component children and fragment text become JS string literals: decode.
+/// * String attribute values are decoded, then escaped for the template.
+///
+/// Mirrors babel-parser's `jsxReadEntity`:
+/// * `&#NNNN;` and `&#xHHHH;` decode via `char::from_u32` when the code point
+///   is valid and the closing `;` follows the digits.
+/// * `&name;` decodes via the XHTML 1.0 table in `xhtml.rs` when the name plus
+///   `;` is found within ten characters of the `&`.
+/// * Anything else stays a literal `&` and scanning resumes at the next
+///   character, so `&unknown;` is left as written.
+pub fn decode_jsx_entities(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // Fast path: anything that isn't `&` is copied as-is. We're working
+        // in bytes for the search but copying the actual char (which might
+        // be multi-byte UTF-8) below.
+        if bytes[i] != b'&' {
+            // Find the next `&` (or end of string), copy that whole slice.
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'&' {
+                i += 1;
+            }
+            out.push_str(&input[start..i]);
+            continue;
+        }
+
+        // We're at `&`. Try to parse an entity. If it fails, emit `&` literal
+        // and advance by 1 (matching babel-parser's "Not a valid entity" path
+        // that resets pos to `startPos = ++this.state.pos`).
+        let entity_start = i;
+        i += 1; // consume `&`
+
+        if i >= bytes.len() {
+            out.push('&');
+            break;
+        }
+
+        // Numeric entity: `&#…;`
+        if bytes[i] == b'#' {
+            let after_hash = i + 1;
+            let (radix, digits_start) = if after_hash < bytes.len()
+                && (bytes[after_hash] == b'x' || bytes[after_hash] == b'X')
+            {
+                (16u32, after_hash + 1)
+            } else {
+                (10u32, after_hash)
+            };
+
+            let mut digit_end = digits_start;
+            while digit_end < bytes.len() && is_digit_in(bytes[digit_end], radix) {
+                digit_end += 1;
+            }
+
+            if digit_end > digits_start
+                && digit_end < bytes.len()
+                && bytes[digit_end] == b';'
+            {
+                if let Ok(num) = u32::from_str_radix(&input[digits_start..digit_end], radix as u32)
+                {
+                    if let Some(ch) = char::from_u32(num) {
+                        out.push(ch);
+                        i = digit_end + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Invalid numeric — fall through to "literal &" path below.
+            out.push('&');
+            i = entity_start + 1;
+            continue;
+        }
+
+        // Named entity: `&name;` where name is up to 10 chars.
+        let mut scan = i;
+        let max_scan = (i + 10).min(bytes.len());
+        let mut found_semi = false;
+        while scan < max_scan {
+            if bytes[scan] == b';' {
+                found_semi = true;
+                break;
+            }
+            scan += 1;
+        }
+
+        if found_semi {
+            let name = &input[i..scan];
+            if let Some(decoded) = lookup_xhtml_entity(name) {
+                out.push_str(decoded);
+                i = scan + 1;
+                continue;
+            }
+        }
+
+        // Not a recognized entity. Emit literal `&`, advance one char past
+        // the `&` (babel-parser semantics: pos = startPos which was
+        // ++this.state.pos, so we resume one byte after `&`).
+        out.push('&');
+        i = entity_start + 1;
+    }
+
+    out
+}
+
+fn is_digit_in(b: u8, radix: u32) -> bool {
+    if radix == 10 {
+        b.is_ascii_digit()
+    } else {
+        b.is_ascii_hexdigit()
+    }
 }
 
 /// Trim whitespace from JSX text (preserving significant spaces)
