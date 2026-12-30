@@ -113,10 +113,7 @@ pub fn transform_jsx(
 }
 
 /// Internal transform function. The error names the place of the first syntax error.
-pub fn transform(
-    source: &str,
-    options: Option<TransformOptions>,
-) -> Result<CodegenReturn, String> {
+pub fn transform(source: &str, options: Option<TransformOptions>) -> Result<CodegenReturn, String> {
     let options = options.unwrap_or_else(TransformOptions::solid_defaults);
     transform_internal(source, &options)
 }
@@ -143,7 +140,12 @@ fn transform_internal(source: &str, options: &TransformOptions) -> Result<Codege
             .as_ref()
             .and_then(|labels| labels.first())
             .map_or(0, |label| label.offset());
-        return Err(describe_error(options.filename, source, offset, &error.message));
+        return Err(describe_error(
+            options.filename,
+            source,
+            offset,
+            &error.message,
+        ));
     }
     let mut program = parsed.program;
 
