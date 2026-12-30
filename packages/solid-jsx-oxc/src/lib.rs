@@ -77,10 +77,13 @@ pub struct JsTransformOptions {
     pub source_map: Option<bool>,
 }
 
-/// Transform JSX source code
+/// Transform JSX source code. Throws when the source does not parse.
 #[cfg(feature = "napi")]
 #[napi]
-pub fn transform_jsx(source: String, options: Option<JsTransformOptions>) -> TransformResult {
+pub fn transform_jsx(
+    source: String,
+    options: Option<JsTransformOptions>,
+) -> napi::Result<TransformResult> {
     let js_options = options.unwrap_or_default();
 
     // Convert JS options to internal options
@@ -101,26 +104,48 @@ pub fn transform_jsx(source: String, options: Option<JsTransformOptions>) -> Tra
         ..TransformOptions::solid_defaults()
     };
 
-    let result = transform_internal(&source, &options);
+    let result = transform_internal(&source, &options).map_err(napi::Error::from_reason)?;
 
-    TransformResult {
+    Ok(TransformResult {
         code: result.code,
         map: result.map.map(|m| m.to_json_string()),
-    }
+    })
 }
 
-/// Internal transform function
-pub fn transform(source: &str, options: Option<TransformOptions>) -> CodegenReturn {
+/// Internal transform function. The error names the place of the first syntax error.
+pub fn transform(
+    source: &str,
+    options: Option<TransformOptions>,
+) -> Result<CodegenReturn, String> {
     let options = options.unwrap_or_else(TransformOptions::solid_defaults);
     transform_internal(source, &options)
 }
 
-fn transform_internal(source: &str, options: &TransformOptions) -> CodegenReturn {
+/// `file:line:column: message`, then the line itself. Line and column count from 1.
+fn describe_error(filename: &str, source: &str, offset: usize, message: &str) -> String {
+    let before = &source[..source.floor_char_boundary(offset.min(source.len()))];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = before.matches('\n').count() + 1;
+    let column = before[line_start..].chars().count() + 1;
+    let text = source[line_start..].lines().next().unwrap_or("");
+    format!("{filename}:{line}:{column}: {message}\n{text}")
+}
+
+fn transform_internal(source: &str, options: &TransformOptions) -> Result<CodegenReturn, String> {
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(options.filename).unwrap_or(SourceType::tsx());
 
     // Parse the source
-    let mut program = Parser::new(&allocator, source, source_type).parse().program;
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if let Some(error) = parsed.errors.first() {
+        let offset = error
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.first())
+            .map_or(0, |label| label.offset());
+        return Err(describe_error(options.filename, source, offset, &error.message));
+    }
+    let mut program = parsed.program;
 
     // Run the appropriate transform based on generate mode
     // SAFETY: We create a raw pointer to `options` and dereference it to get a reference
@@ -149,7 +174,7 @@ fn transform_internal(source: &str, options: &TransformOptions) -> CodegenReturn
     }
 
     // Generate code
-    Codegen::new()
+    Ok(Codegen::new()
         .with_options(CodegenOptions {
             source_map_path: if options.source_map {
                 Some(PathBuf::from(options.filename))
@@ -160,7 +185,7 @@ fn transform_internal(source: &str, options: &TransformOptions) -> CodegenReturn
             indent_char: IndentChar::Space,
             ..CodegenOptions::default()
         })
-        .build(&program)
+        .build(&program))
 }
 
 #[cfg(test)]
@@ -170,7 +195,7 @@ mod tests {
     #[test]
     fn test_basic_element() {
         let source = r#"<div class="hello">world</div>"#;
-        let result = transform(source, None);
+        let result = transform(source, None).expect("the source parses");
         // The transform should produce valid code
         assert!(!result.code.is_empty());
     }
@@ -178,21 +203,21 @@ mod tests {
     #[test]
     fn test_dynamic_attribute() {
         let source = r#"<div class={style()}>content</div>"#;
-        let result = transform(source, None);
+        let result = transform(source, None).expect("the source parses");
         assert!(!result.code.is_empty());
     }
 
     #[test]
     fn test_component() {
         let source = r#"<Button onClick={handler}>Click me</Button>"#;
-        let result = transform(source, None);
+        let result = transform(source, None).expect("the source parses");
         assert!(!result.code.is_empty());
     }
 
     #[test]
     fn test_for_loop() {
         let source = r#"<For each={items}>{item => <div>{item}</div>}</For>"#;
-        let result = transform(source, None);
+        let result = transform(source, None).expect("the source parses");
         assert!(!result.code.is_empty());
     }
 
@@ -203,7 +228,7 @@ mod tests {
             generate: common::GenerateMode::Ssr,
             ..TransformOptions::solid_defaults()
         };
-        let result = transform(source, Some(options));
+        let result = transform(source, Some(options)).expect("the source parses");
         assert!(!result.code.is_empty());
     }
 
@@ -214,7 +239,7 @@ mod tests {
             generate: common::GenerateMode::Ssr,
             ..TransformOptions::solid_defaults()
         };
-        let result = transform(source, Some(options));
+        let result = transform(source, Some(options)).expect("the source parses");
         assert!(!result.code.is_empty());
     }
 
@@ -225,7 +250,7 @@ mod tests {
             generate: common::GenerateMode::Ssr,
             ..TransformOptions::solid_defaults()
         };
-        let result = transform(source, Some(options));
+        let result = transform(source, Some(options)).expect("the source parses");
         assert!(!result.code.is_empty());
     }
 
@@ -259,7 +284,7 @@ mod tests {
                 generate: common::GenerateMode::Ssr,
                 ..TransformOptions::solid_defaults()
             };
-            let result = transform(source, Some(options));
+            let result = transform(source, Some(options)).expect("the source parses");
             println!(
                 "\n=== {} ===\nInput:  {}\nOutput: {}",
                 label, source, result.code
@@ -308,7 +333,7 @@ mod tests {
 
         for (source, label) in cases {
             // DOM mode is the default
-            let result = transform(source, None);
+            let result = transform(source, None).expect("the source parses");
             println!(
                 "\n=== DOM: {} ===\nInput:  {}\nOutput: {}",
                 label, source, result.code

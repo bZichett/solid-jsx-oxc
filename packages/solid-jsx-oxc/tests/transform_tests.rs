@@ -16,7 +16,7 @@ fn normalize(s: &str) -> String {
 
 /// Test helper that transforms and returns normalized code
 fn transform_dom(source: &str) -> String {
-    let result = transform(source, None);
+    let result = transform(source, None).expect("the source parses");
     normalize(&result.code)
 }
 
@@ -25,7 +25,7 @@ fn transform_ssr(source: &str) -> String {
         generate: GenerateMode::Ssr,
         ..TransformOptions::solid_defaults()
     };
-    let result = transform(source, Some(options));
+    let result = transform(source, Some(options)).expect("the source parses");
     normalize(&result.code)
 }
 
@@ -1125,7 +1125,7 @@ fn test_dom_source_map_generation() {
         source_map: true,
         ..TransformOptions::solid_defaults()
     };
-    let result = transform(r#"<div>{x()}</div>"#, Some(options));
+    let result = transform(r#"<div>{x()}</div>"#, Some(options)).expect("the source parses");
     assert!(result.map.is_some(), "expected source map to be generated");
 }
 
@@ -1137,7 +1137,7 @@ fn test_ssr_source_map_generation() {
         source_map: true,
         ..TransformOptions::solid_defaults()
     };
-    let result = transform(r#"<div>{x()}</div>"#, Some(options));
+    let result = transform(r#"<div>{x()}</div>"#, Some(options)).expect("the source parses");
     assert!(result.map.is_some(), "expected source map to be generated");
 }
 
@@ -1306,4 +1306,38 @@ fn test_ssr_style_text_is_decoded() {
     // <style> is a raw-text element: the browser decodes nothing inside it
     let code = transform_ssr(r#"<style>a &gt; b {}</style>"#);
     assert!(code.contains("a > b"), "Got: {}", code);
+}
+
+// ============================================================================
+// Source that does not parse
+// ============================================================================
+
+/// The parser gives back an empty program for source it cannot read. Passed on, that is
+/// an empty module without a word: the caller has to be told instead.
+#[test]
+fn test_a_syntax_error_is_reported_with_its_place() {
+    let source = "const a = <div>hi</div>;\nconst = ;\n";
+    for generate in [GenerateMode::Dom, GenerateMode::Ssr] {
+        let options = TransformOptions { generate, filename: "src/a.tsx", ..TransformOptions::solid_defaults() };
+        let error = transform(source, Some(options)).err().expect("a syntax error is no result");
+        assert!(error.starts_with("src/a.tsx:2:7: "), "names file, line and column: {error}");
+        assert!(error.contains("const = ;"), "shows the line: {error}");
+    }
+}
+
+#[test]
+fn test_an_unclosed_tag_is_reported() {
+    assert!(transform("const a = <div>hi;", None).is_err());
+}
+
+#[test]
+fn test_the_column_counts_characters_not_bytes() {
+    let error = transform("const ä = 'é'; const = ;", None).err().expect("a syntax error is no result");
+    assert!(error.starts_with("input.jsx:1:22: "), "{error}");
+}
+
+#[test]
+fn test_a_file_with_nothing_in_it_is_no_error() {
+    assert!(transform("", None).is_ok());
+    assert!(transform("// only a comment\n", None).is_ok());
 }

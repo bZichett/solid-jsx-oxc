@@ -45,7 +45,7 @@ export interface JsTransformOptions {
   sourceMap?: boolean
 }
 
-/** Transform JSX source code */
+/** Transform JSX source code. Throws when the source does not parse. */
 export declare function transformJsx(source: string, options?: JsTransformOptions | undefined | null): TransformResult
 
 /** Result of a transform operation */
